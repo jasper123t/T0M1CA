@@ -24,6 +24,7 @@ let draggedShelf = null;
 let selectedArticle = null;
 let activeWikiSearch = null;
 let boxImageLoadSequence = 0;
+let insertionCursorSlot = null;
 let undoLayout = null;
 let redoLayout = null;
 let lastActionDescription = "";
@@ -1296,7 +1297,14 @@ function normalizeShelfSlots(slots, rowWidth = carsPerRow) {
 }
 
 function updateSlotState(slot) {
-  slot.classList.toggle("empty", !slot.querySelector(".box"));
+  const isEmpty = !slot.querySelector(".box");
+  slot.classList.toggle("empty", isEmpty);
+  slot.setAttribute(
+    "aria-label",
+    `${isEmpty ? "Empty " : ""}shelf slot ${Number(slot.dataset.index) + 1}${
+      slot === insertionCursorSlot ? ", next car position" : ""
+    }`,
+  );
 }
 
 function removeBox(button) {
@@ -1309,11 +1317,56 @@ function removeBox(button) {
   recordLayoutChange();
 }
 
+function setInsertionCursor(slot) {
+  shelvesEl
+    .querySelectorAll(".shelf-slot.insertion-cursor")
+    .forEach((currentSlot) => currentSlot.classList.remove("insertion-cursor"));
+  insertionCursorSlot =
+    slot?.isConnected && !slot.querySelector(".box") ? slot : null;
+  if (insertionCursorSlot) {
+    insertionCursorSlot.classList.add("insertion-cursor");
+  }
+  shelvesEl.querySelectorAll(".shelf-slot").forEach(updateSlotState);
+}
+
+function findFirstEmptySlot() {
+  return [...shelvesEl.querySelectorAll(".shelf-slot")].find(
+    (slot) => !slot.querySelector(".box"),
+  );
+}
+
+function findEmptySlotAtOrAfter(index) {
+  const slots = [...shelvesEl.querySelectorAll(".shelf-slot")];
+  const startIndex = Math.max(0, Math.min(index, slots.length));
+  return (
+    slots.slice(startIndex).find((slot) => !slot.querySelector(".box")) ||
+    findFirstEmptySlot()
+  );
+}
+
+function advanceInsertionCursor(slot) {
+  const slots = [...shelvesEl.querySelectorAll(".shelf-slot")];
+  const currentIndex = slots.indexOf(slot);
+  const nextSlot = slots
+    .slice(currentIndex + 1)
+    .find((candidate) => !candidate.querySelector(".box"));
+  if (nextSlot) {
+    setInsertionCursor(nextSlot);
+    return;
+  }
+
+  const newShelf = addShelf();
+  setInsertionCursor(newShelf.querySelector(".shelf-slot.empty"));
+}
+
 function createShelfSlot(index) {
   const slot = document.createElement("div");
   slot.className = "shelf-slot";
   slot.dataset.index = index;
   slot.setAttribute("aria-label", `Shelf slot ${index + 1}`);
+  slot.addEventListener("click", () => {
+    if (!slot.querySelector(".box")) setInsertionCursor(slot);
+  });
 
   slot.addEventListener("dragover", (event) => {
     if (!draggedItem && !draggedArticle) return;
@@ -1350,6 +1403,7 @@ function createShelfSlot(index) {
     slot.appendChild(draggedItem);
     updateSlotState(sourceSlot);
     updateSlotState(slot);
+    if (insertionCursorSlot === slot) setInsertionCursor(sourceSlot);
   });
 
   return slot;
@@ -1483,8 +1537,24 @@ function removeShelf(wrapper) {
   ) {
     return;
   }
+  const removedShelfIndex = [
+    ...shelvesEl.querySelectorAll(".shelf-wrapper"),
+  ].indexOf(wrapper);
+  const removedCursor = wrapper.contains(insertionCursorSlot);
   wrapper.remove();
   if (!shelvesEl.querySelector(".shelf-wrapper")) addShelf();
+  if (removedCursor) {
+    const nextShelf = [
+      ...shelvesEl.querySelectorAll(".shelf"),
+    ][removedShelfIndex];
+    setInsertionCursor(
+      [...(nextShelf?.querySelectorAll(".shelf-slot") || [])].find(
+        (slot) => !slot.querySelector(".box"),
+      ) || findFirstEmptySlot(),
+    );
+  } else if (!insertionCursorSlot?.isConnected) {
+    setInsertionCursor(findFirstEmptySlot());
+  }
   recordLayoutChange();
 }
 
@@ -2086,13 +2156,15 @@ function addBox(article, requestedSlot = null) {
 
   let targetSlot = requestedSlot;
   if (!targetSlot) {
-    let targetShelf = [...shelvesEl.querySelectorAll(".shelf")].find((shelf) =>
-      shelf.querySelector(".shelf-slot.empty"),
-    );
-    if (!targetShelf) {
-      targetShelf = addShelf();
+    targetSlot =
+      (insertionCursorSlot?.isConnected &&
+      !insertionCursorSlot.querySelector(".box")
+        ? insertionCursorSlot
+        : findFirstEmptySlot()) || null;
+    if (!targetSlot) {
+      const newShelf = addShelf();
+      targetSlot = newShelf.querySelector(".shelf-slot.empty");
     }
-    targetSlot = targetShelf.querySelector(".shelf-slot.empty");
   }
   if (!targetSlot) {
     statusEl.textContent = "Could not find an empty shelf slot.";
@@ -2105,6 +2177,7 @@ function addBox(article, requestedSlot = null) {
   });
   targetSlot.appendChild(box);
   updateSlotState(targetSlot);
+  advanceInsertionCursor(targetSlot);
   numInput.value = "";
   nameInput.value = "";
   articleResultsEl.querySelectorAll(".article-option").forEach((item) => {
@@ -2199,6 +2272,11 @@ function addShelf(afterShelf = null) {
   } else {
     shelvesEl.appendChild(newShelf);
   }
+  if (!insertionCursorSlot?.isConnected) {
+    setInsertionCursor(
+      newShelf.querySelector(".shelf-slot.empty") || findFirstEmptySlot(),
+    );
+  }
   return newShelf;
 }
 function getLayoutData() {
@@ -2211,6 +2289,25 @@ function getLayoutState() {
   return { carsPerRow, shelves: getLayoutData() };
 }
 
+function shrinkShelfSlots(slots, previousCount, nextCount) {
+  const resized = [];
+  for (let rowStart = 0; rowStart < slots.length; rowStart += previousCount) {
+    resized.push(...slots.slice(rowStart, rowStart + nextCount));
+  }
+  return resized;
+}
+
+function countCarsInRemovedSlots(shelves, previousCount, nextCount) {
+  return shelves.reduce(
+    (count, slots) =>
+      count +
+      slots.filter(
+        (item, index) => item && index % previousCount >= nextCount,
+      ).length,
+    0,
+  );
+}
+
 function updateCarsPerRow() {
   const nextCount = Number(carsPerRowInput.value);
   if (!Number.isInteger(nextCount) || nextCount < 1 || nextCount > 20) {
@@ -2220,12 +2317,77 @@ function updateCarsPerRow() {
   }
   if (nextCount === carsPerRow) return;
 
-  const shelves = getLayoutData();
+  const previousCount = carsPerRow;
+  const cursorShelf = insertionCursorSlot?.closest(".shelf");
+  const cursorShelfIndex = cursorShelf
+    ? [...shelvesEl.querySelectorAll(".shelf")].indexOf(cursorShelf)
+    : -1;
+  const cursorSlotIndex = cursorShelf
+    ? [...cursorShelf.querySelectorAll(".shelf-slot")].indexOf(
+        insertionCursorSlot,
+      )
+    : -1;
+  const currentShelves = getLayoutData();
+  const removedCarCount =
+    nextCount < previousCount
+      ? countCarsInRemovedSlots(currentShelves, previousCount, nextCount)
+      : 0;
+  if (
+    removedCarCount > 0 &&
+    !confirm(
+      `Reducing cars per row from ${previousCount} to ${nextCount} will remove ${removedCarCount} car(s) from the right side of the rows. Continue?`,
+    )
+  ) {
+    carsPerRowInput.value = carsPerRow;
+    return;
+  }
+
+  const shelves =
+    nextCount < previousCount
+      ? currentShelves.map((slots) =>
+          shrinkShelfSlots(slots, previousCount, nextCount),
+        )
+      : currentShelves;
   carsPerRow = nextCount;
   carsPerRowInput.value = carsPerRow;
-  [...shelvesEl.querySelectorAll(".shelf")].forEach((shelf, index) => {
+  const shelfElements = [...shelvesEl.querySelectorAll(".shelf")];
+  shelfElements.forEach((shelf, index) => {
     renderShelfSlots(shelf, shelves[index]);
   });
+
+  if (cursorShelfIndex >= 0 && cursorSlotIndex >= 0) {
+    const cursorRow = Math.floor(cursorSlotIndex / previousCount);
+    const cursorColumn = cursorSlotIndex % previousCount;
+    let nextSlotIndex;
+    if (nextCount > previousCount) {
+      nextSlotIndex = cursorRow * nextCount + cursorColumn;
+    } else if (cursorColumn >= nextCount) {
+      nextSlotIndex = (cursorRow + 1) * nextCount;
+    } else {
+      nextSlotIndex = cursorRow * nextCount + cursorColumn;
+    }
+    const updatedSlots = [
+      ...(shelfElements[cursorShelfIndex]?.querySelectorAll(".shelf-slot") ||
+        []),
+    ];
+    const mappedSlot = updatedSlots[nextSlotIndex];
+    if (mappedSlot && !mappedSlot.querySelector(".box")) {
+      setInsertionCursor(mappedSlot);
+    } else {
+      const precedingSlotCount = shelfElements
+        .slice(0, cursorShelfIndex)
+        .reduce(
+          (count, shelf) =>
+            count + shelf.querySelectorAll(".shelf-slot").length,
+          0,
+        );
+      setInsertionCursor(
+        findEmptySlotAtOrAfter(precedingSlotCount + nextSlotIndex),
+      );
+    }
+  } else {
+    setInsertionCursor(findFirstEmptySlot());
+  }
   recordLayoutChange();
 }
 
@@ -2346,6 +2508,8 @@ function restoreLayout(state) {
   state.shelves.forEach((slots, shelfIndex) => {
     shelvesEl.appendChild(createShelf(Date.now() + shelfIndex, slots));
   });
+  insertionCursorSlot = null;
+  setInsertionCursor(findFirstEmptySlot());
 }
 
 function undoLastAction() {

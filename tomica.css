@@ -587,6 +587,27 @@ dialog::backdrop {
   outline: 1px dashed rgba(125, 98, 72, 0.7);
   outline-offset: -1px;
   background: rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+}
+.shelf-slot.insertion-cursor {
+  position: relative;
+  outline: 2px solid #005bac;
+  outline-offset: -2px;
+  background: rgba(255, 255, 255, 0.28);
+}
+.shelf-slot.insertion-cursor::after {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #005bac;
+  color: #fff;
+  content: "NEXT";
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  pointer-events: none;
 }
 .shelf-slot.drag-over {
   outline: 2px solid #e60012;
