@@ -8,6 +8,7 @@ const carsPerRowInput = document.getElementById("carsPerRow");
 const premiumToggleButton = document.getElementById("premiumToggle");
 const searchWikiButton = document.getElementById("searchWikiButton");
 const shelfImageToggleButton = document.getElementById("shelfImageToggle");
+const dialogs = [...document.querySelectorAll("dialog")];
 const savedCarsPerRow = Number(localStorage.getItem("tomicaCarsPerRowV1"));
 const savedShelfImageMode = localStorage.getItem("tomicaShelfImageModeV1");
 let shelfImageMode = savedShelfImageMode === "car" ? "car" : "box";
@@ -22,6 +23,7 @@ let draggedArticle = null;
 let draggedShelf = null;
 let selectedArticle = null;
 let activeWikiSearch = null;
+let boxImageLoadSequence = 0;
 let undoLayout = null;
 let redoLayout = null;
 let lastActionDescription = "";
@@ -44,6 +46,22 @@ const shelfImageObjectUrls = new Map();
 const shelfImageObjectUrlPromises = new Map();
 carsPerRowInput.value = carsPerRow;
 
+function updateDialogScrollLock() {
+  document.body.classList.toggle(
+    "dialog-open",
+    dialogs.some((dialog) => dialog.open),
+  );
+}
+
+function showDialog(dialog) {
+  if (!dialog.open) dialog.showModal();
+  updateDialogScrollLock();
+}
+
+dialogs.forEach((dialog) => {
+  dialog.addEventListener("close", updateDialogScrollLock);
+});
+
 function getSelectedBoxType() {
   return premiumToggleButton.getAttribute("aria-pressed") === "true"
     ? "premium"
@@ -55,6 +73,29 @@ function togglePremium() {
   premiumToggleButton.setAttribute("aria-pressed", String(selected));
   searchWikiButton.classList.toggle("premium-selected", selected);
   clearArticleSelection();
+}
+
+function enableHorizontalWheelScroll(element) {
+  element.addEventListener(
+    "wheel",
+    (event) => {
+      const delta =
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+          ? event.deltaX
+          : event.deltaY;
+      if (!delta || element.scrollWidth <= element.clientWidth) return;
+
+      const multiplier =
+        event.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? 16
+          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? element.clientWidth
+            : 1;
+      event.preventDefault();
+      element.scrollLeft += delta * multiplier;
+    },
+    { passive: false },
+  );
 }
 
 function fandomJsonp(params) {
@@ -154,6 +195,7 @@ function renderArticleResults(
     list.className = "article-list";
     list.setAttribute("aria-label", "Matching Tomica Wiki articles");
     list.tabIndex = 0;
+    enableHorizontalWheelScroll(list);
 
     const previousButton = document.createElement("button");
     previousButton.type = "button";
@@ -177,8 +219,6 @@ function renderArticleResults(
     articleResultsEl.appendChild(resultStrip);
   }
   const previousScrollLeft = append ? list.scrollLeft : 0;
-  const previousScrollSnapType = append ? list.style.scrollSnapType : "";
-  if (append) list.style.scrollSnapType = "none";
 
   articles.forEach((article) => {
     const option = document.createElement("div");
@@ -234,7 +274,7 @@ function renderArticleResults(
     addButton.title = `Add ${article.title} to shelf`;
     addButton.setAttribute("aria-label", `Add ${article.title} to shelf`);
     addButton.draggable = false;
-    addButton.addEventListener("click", () => addBox(article, addButton));
+    addButton.addEventListener("click", () => addBox(article));
     thumbnailContainer.appendChild(addButton);
 
     option.addEventListener("click", (event) => {
@@ -287,7 +327,6 @@ function renderArticleResults(
   requestAnimationFrame(() => {
     if (append) {
       list.scrollLeft = previousScrollLeft;
-      list.style.scrollSnapType = previousScrollSnapType;
     }
     refreshArticleTitleScroll();
   });
@@ -371,10 +410,16 @@ function updateArticleTitleScroll(titleViewport) {
 }
 
 function refreshArticleTitleScroll() {
-  if (articleResultsSection.hidden) return;
-  articleResultsEl
-    .querySelectorAll(".article-title")
-    .forEach(updateArticleTitleScroll);
+  if (!articleResultsSection.hidden) {
+    articleResultsEl
+      .querySelectorAll(".article-title")
+      .forEach(updateArticleTitleScroll);
+  }
+  shelvesEl.querySelectorAll(".box-name").forEach(updateArticleTitleScroll);
+  const boxSettingsLink = document.getElementById("boxSettingsArticleLink");
+  if (boxSettingsLink.closest("dialog").open) {
+    updateArticleTitleScroll(boxSettingsLink);
+  }
 }
 
 window.addEventListener("resize", () => {
@@ -570,12 +615,15 @@ function partitionSearchHits(searchState, hits) {
 function processWikiCategoryPage(searchState, page, action, batchNumber) {
   const { uniqueHits, resultsDuplicated, resultsDiscarded } =
     partitionSearchHits(searchState, page.hits);
+  const category = searchState.priorityCategories[searchState.categoryIndex];
+  const boxType =
+    category === TOMICA_PREMIUM_CATEGORY ? "premium" : "standard";
   const matchingHits = uniqueHits.filter((hit) =>
     titleMatchesQuery(hit.title, searchState.matchQuery),
-  );
+  ).map((hit) => ({ ...hit, boxType }));
   logWikiSearchResults(
     action,
-    searchState.priorityCategories[searchState.categoryIndex],
+    category,
     page.hits.length,
     matchingHits.length,
     resultsDuplicated,
@@ -583,6 +631,13 @@ function processWikiCategoryPage(searchState, page, action, batchNumber) {
     batchNumber,
   );
   return matchingHits;
+}
+
+function inferArticleBoxType(article) {
+  if (article?.boxType === "premium" || article?.boxType === "standard") {
+    return article.boxType;
+  }
+  return /\bpremium\b/i.test(article?.title || "") ? "premium" : "standard";
 }
 
 function getThumbnailCacheTitle(title) {
@@ -817,7 +872,12 @@ async function searchWikiArticles() {
       const { uniqueHits } = partitionSearchHits(searchState, [
         { title: pageTitle },
       ]);
-      matchingHits.push(...uniqueHits);
+      matchingHits.push(
+        ...uniqueHits.map((hit) => ({
+          ...hit,
+          boxType: inferArticleBoxType(hit),
+        })),
+      );
       console.info("[Tomica Wiki] direct title lookup", {
         title: pageTitle,
         searchRequestSent: false,
@@ -866,7 +926,12 @@ async function searchWikiArticles() {
         const matchingPageHits = uniqueHits.filter((hit) =>
           titleMatchesQuery(hit.title, matchQuery),
         );
-        matchingHits.push(...matchingPageHits);
+        matchingHits.push(
+          ...matchingPageHits.map((hit) => ({
+            ...hit,
+            boxType: inferArticleBoxType(hit),
+          })),
+        );
         logWikiSearchResults(
           "search",
           searchState.searches[index].pageTitle,
@@ -994,7 +1059,12 @@ async function loadMoreWikiArticles(button) {
         const matchingPageHits = uniqueHits.filter((hit) =>
           titleMatchesQuery(hit.title, searchState.matchQuery),
         );
-        matchingHits.push(...matchingPageHits);
+        matchingHits.push(
+          ...matchingPageHits.map((hit) => ({
+            ...hit,
+            boxType: inferArticleBoxType(hit),
+          })),
+        );
         logWikiSearchResults(
           "load more",
           search.pageTitle,
@@ -1051,7 +1121,11 @@ async function loadMoreWikiArticles(button) {
   }
 }
 
-async function fetchWikiImages(rawInput, boxType = "standard") {
+async function fetchWikiImages(
+  rawInput,
+  boxType = "standard",
+  { reportStatus = true } = {},
+) {
   if (!rawInput.trim()) {
     return {
       title: "",
@@ -1060,7 +1134,7 @@ async function fetchWikiImages(rawInput, boxType = "standard") {
       error: "No article title supplied.",
     };
   }
-  statusEl.textContent = "Searching Tomica Wiki...";
+  if (reportStatus) statusEl.textContent = "Searching Tomica Wiki...";
 
   try {
     const { pageTitle, isDirectTitle } = normalizeQuery(rawInput, boxType);
@@ -1076,7 +1150,7 @@ async function fetchWikiImages(rawInput, boxType = "standard") {
       const hits = searchData?.query?.search || [];
       if (!hits.length) {
         const error = `No wiki article found for "${pageTitle}".`;
-        statusEl.textContent = error;
+        if (reportStatus) statusEl.textContent = error;
         return { title: pageTitle, images: [], imageTitles: [], error };
       }
       // Prefer exact match for Premium vs Standard if multiple hits return
@@ -1107,7 +1181,7 @@ async function fetchWikiImages(rawInput, boxType = "standard") {
 
     if (!rawFiles.length) {
       const error = `Article "${resolvedTitle}" has no car/box images.`;
-      statusEl.textContent = error;
+      if (reportStatus) statusEl.textContent = error;
       return { title: resolvedTitle, images: [], imageTitles: [], error };
     }
 
@@ -1145,12 +1219,14 @@ async function fetchWikiImages(rawInput, boxType = "standard") {
       .filter((image) => image.url);
 
     const error = imageOptions.length ? "" : "No valid image URLs returned.";
-    statusEl.textContent = imageOptions.length
-      ? `Loaded ${imageOptions.length} image(s) from "${resolvedTitle}".`
-      : error;
-    setTimeout(() => {
-      if (statusEl.textContent.startsWith("Loaded")) statusEl.textContent = "";
-    }, 3000);
+    if (reportStatus) {
+      statusEl.textContent = imageOptions.length
+        ? `Loaded ${imageOptions.length} image(s) from "${resolvedTitle}".`
+        : error;
+      setTimeout(() => {
+        if (statusEl.textContent.startsWith("Loaded")) statusEl.textContent = "";
+      }, 3000);
+    }
 
     return {
       title: resolvedTitle,
@@ -1160,12 +1236,14 @@ async function fetchWikiImages(rawInput, boxType = "standard") {
     };
   } catch (err) {
     console.error(err);
-    statusEl.textContent = `Wiki fetch error: ${err.message}`;
+    if (reportStatus) {
+      statusEl.textContent = `Wiki fetch error: ${err.message}`;
+    }
     return {
       title: "",
       images: [],
       imageTitles: [],
-      error: statusEl.textContent,
+      error: `Wiki fetch error: ${err.message}`,
     };
   }
 }
@@ -1176,6 +1254,7 @@ function getSlotData(slot) {
   return {
     num: box.dataset.num,
     name: box.dataset.name,
+    defaultName: box.dataset.defaultName || box.dataset.name,
     type: box.dataset.type,
     images: JSON.parse(box.dataset.images || "[]"),
     imageTitles: JSON.parse(box.dataset.imageTitles || "[]"),
@@ -1220,6 +1299,16 @@ function updateSlotState(slot) {
   slot.classList.toggle("empty", !slot.querySelector(".box"));
 }
 
+function removeBox(button) {
+  const box = button.closest(".box");
+  const slot = box?.closest(".shelf-slot");
+  if (!box || !slot) return;
+
+  box.remove();
+  updateSlotState(slot);
+  recordLayoutChange();
+}
+
 function createShelfSlot(index) {
   const slot = document.createElement("div");
   slot.className = "shelf-slot";
@@ -1249,7 +1338,7 @@ function createShelfSlot(index) {
         statusEl.textContent = "Drop the article onto an empty shelf slot.";
         return;
       }
-      addBox(draggedArticle, null, slot);
+      addBox(draggedArticle, slot);
       return;
     }
     if (!draggedItem) return;
@@ -1282,6 +1371,7 @@ function renderShelfSlots(shelf, slots) {
           {
             articleTitle: item.articleTitle,
             imageTitles: item.imageTitles,
+            defaultName: item.defaultName,
             boxImgIdx: item.boxImgIdx,
             carImgIdx: item.carImgIdx,
             imageMode: item.imageMode,
@@ -1350,6 +1440,7 @@ function createShelf(id, slots = Array(carsPerRow).fill(null)) {
   const shelf = document.createElement("div");
   shelf.className = "shelf";
   shelf.dataset.id = id;
+  enableHorizontalWheelScroll(shelf);
   renderShelfSlots(shelf, slots);
 
   wrapper.addEventListener("dragover", (event) => {
@@ -1382,15 +1473,6 @@ function createShelf(id, slots = Array(carsPerRow).fill(null)) {
   return wrapper;
 }
 
-function appendEmptyRow(shelf) {
-  const firstIndex = shelf.querySelectorAll(".shelf-slot").length;
-  for (let index = 0; index < carsPerRow; index++) {
-    const slot = createShelfSlot(firstIndex + index);
-    updateSlotState(slot);
-    shelf.appendChild(slot);
-  }
-}
-
 function removeShelf(wrapper) {
   const carCount = wrapper.querySelectorAll(".box").length;
   if (
@@ -1402,6 +1484,8 @@ function removeShelf(wrapper) {
     return;
   }
   wrapper.remove();
+  if (!shelvesEl.querySelector(".shelf-wrapper")) addShelf();
+  recordLayoutChange();
 }
 
 function openShelfImageDatabase() {
@@ -1571,7 +1655,16 @@ function renderBoxImage(box) {
   } else {
     const placeholder = document.createElement("div");
     placeholder.className = "no-img";
-    placeholder.textContent = "No Wiki Art";
+    if (box.dataset.imagesLoading === "true") {
+      placeholder.classList.add("loading");
+      placeholder.setAttribute("role", "status");
+      placeholder.textContent = "Loading Wiki images...";
+    } else if (box.dataset.imageLoadError) {
+      placeholder.textContent = "Wiki images unavailable";
+      placeholder.title = box.dataset.imageLoadError;
+    } else {
+      placeholder.textContent = "No Wiki Art";
+    }
     wrap.replaceChildren(placeholder);
   }
 }
@@ -1589,6 +1682,8 @@ function createBoxElement(
   box.draggable = true;
   box.dataset.num = num;
   box.dataset.name = name;
+  box.dataset.defaultName =
+    typeof options.defaultName === "string" ? options.defaultName : name;
   box.dataset.type = type;
   box.dataset.images = JSON.stringify(images);
   const imageTitles =
@@ -1616,21 +1711,31 @@ function createBoxElement(
   box.dataset.carImgIdx = carImgIdx;
   box.dataset.imageMode = imageMode;
   box.dataset.articleTitle = options.articleTitle || "";
+  box.dataset.imagesLoading = options.imagesLoading ? "true" : "false";
   box.dataset.imgIdx = imageMode === "car" ? carImgIdx : boxImgIdx;
 
   box.innerHTML = `
       <div class="box-top">
-        <span class="box-num">${num}</span>
+        <span class="box-num"></span>
         <div class="box-actions">
-          <span class="icon-btn" title="Image Settings" onclick="openImageSettings(this)">⚙</span>
-          <span class="icon-btn" title="Delete" onclick="this.closest('.box').remove()">×</span>
+          <span class="icon-btn" title="Box Settings" onclick="openBoxSettings(this)">⚙</span>
+          <span class="icon-btn" title="Delete" onclick="removeBox(this)">×</span>
         </div>
       </div>
       <div class="box-img-wrap"></div>
-      <div class="box-name" title="${name}">${name}</div>
+      <div class="box-name">
+        <span class="article-title-text"></span>
+      </div>
     `;
+  box.querySelector(".box-num").textContent = num;
+  const boxName = box.querySelector(".box-name");
+  boxName.title = name;
+  boxName.querySelector(".article-title-text").textContent = name;
 
   renderBoxImage(box);
+  requestAnimationFrame(() =>
+    updateArticleTitleScroll(boxName),
+  );
 
   box.addEventListener("dragstart", (event) => {
     draggedItem = box;
@@ -1674,11 +1779,11 @@ function toggleShelfImageMode() {
   }
 }
 
-let imageSettingsState = null;
+let boxSettingsState = null;
 
 function renderImageSettingsList() {
-  const state = imageSettingsState;
-  const list = document.getElementById("imageSettingsList");
+  const state = boxSettingsState;
+  const list = document.getElementById("boxSettingsImageList");
   list.replaceChildren();
 
   state.images.forEach((url, index) => {
@@ -1731,7 +1836,7 @@ function renderImageSettingsList() {
 }
 
 function selectImageForRole(index, role) {
-  const state = imageSettingsState;
+  const state = boxSettingsState;
   if (!state) return;
 
   const { box, images, imageTitles, articleTitle } = state;
@@ -1747,20 +1852,115 @@ function selectImageForRole(index, role) {
   box.dataset.carImgIdx = state.carImgIdx;
   renderBoxImage(box);
   renderImageSettingsList();
-  document.getElementById("imageSettingsStatus").textContent =
+  document.getElementById("boxSettingsStatus").textContent =
     `Set "${imageTitles[index]}" as the ${role === "box" ? "box art" : "car picture"}.`;
 }
 
-async function openImageSettings(button) {
+function updateBoxSettingsArticleLink(box) {
+  const articleLink = document.getElementById("boxSettingsArticleLink");
+  const title =
+    box.dataset.articleTitle ||
+    `${box.dataset.num} ${box.dataset.defaultName || box.dataset.name}`.trim();
+  articleLink.href = wikiArticleUrl(title);
+  articleLink.querySelector(".article-title-text").textContent =
+    `${box.dataset.num} ${box.dataset.name}`.trim();
+  articleLink.title = `Open "${title}" on Tomica Wiki`;
+  requestAnimationFrame(() => updateArticleTitleScroll(articleLink));
+}
+
+function setBoxDisplayName(box, name) {
+  box.dataset.name = name;
+  const nameViewport = box.querySelector(".box-name");
+  nameViewport.title = name;
+  nameViewport.querySelector(".article-title-text").textContent = name;
+  requestAnimationFrame(() => updateArticleTitleScroll(nameViewport));
+}
+
+function updateBoxTypeFromSettings() {
+  if (!boxSettingsState) return;
+  const box = boxSettingsState.box;
+  const type = document.getElementById("boxTypeSelect").value;
+  if (!["standard", "premium", "long"].includes(type)) {
+    throw new Error(`Unsupported box type: ${type}`);
+  }
+  if (box.dataset.type === type) return;
+
+  box.dataset.type = type;
+  box.classList.remove("standard", "premium", "long");
+  box.classList.add(type);
+  const typeLabel =
+    type === "premium" ? "Premium" : type === "long" ? "Long" : "Standard";
+  document.getElementById("boxSettingsStatus").textContent =
+    `Box type set to ${typeLabel}.`;
+}
+
+function saveCustomBoxName() {
+  if (!boxSettingsState) return;
+  const box = boxSettingsState.box;
+  const nameInput = document.getElementById("boxCustomName");
+  const name = nameInput.value.trim();
+  const status = document.getElementById("boxSettingsStatus");
+  if (!name) {
+    status.textContent =
+      "Enter a custom name, or use Reset name to restore the article name.";
+    return;
+  }
+
+  setBoxDisplayName(box, name);
+  renderBoxImage(box);
+  updateBoxSettingsArticleLink(box);
+  status.textContent = `Displayed name set to "${name}".`;
+}
+
+function resetCustomBoxName() {
+  if (!boxSettingsState) return;
+  const box = boxSettingsState.box;
+  const defaultName = box.dataset.defaultName || box.dataset.name;
+  setBoxDisplayName(box, defaultName);
+  document.getElementById("boxCustomName").value = "";
+  renderBoxImage(box);
+  updateBoxSettingsArticleLink(box);
+  document.getElementById("boxSettingsStatus").textContent =
+    "Displayed name reset to the article name.";
+}
+
+document
+  .getElementById("boxTypeSelect")
+  .addEventListener("change", updateBoxTypeFromSettings);
+document
+  .getElementById("saveBoxNameButton")
+  .addEventListener("click", saveCustomBoxName);
+document
+  .getElementById("resetBoxNameButton")
+  .addEventListener("click", resetCustomBoxName);
+
+async function openBoxSettings(button) {
   const box = button.closest(".box");
-  const dialog = document.getElementById("imageSettingsDialog");
-  const status = document.getElementById("imageSettingsStatus");
-  imageSettingsState = null;
-  document.getElementById("imageSettingsTitle").textContent =
-    `Image settings: ${box.dataset.num} ${box.dataset.name}`;
-  document.getElementById("imageSettingsList").replaceChildren();
+  const dialog = document.getElementById("boxSettingsDialog");
+  const status = document.getElementById("boxSettingsStatus");
+  const defaultName = box.dataset.defaultName || box.dataset.name;
+  const nameInput = document.getElementById("boxCustomName");
+  boxSettingsState = {
+    box,
+    articleTitle: box.dataset.articleTitle || "",
+    images: [],
+    imageTitles: [],
+    boxImgIdx: 0,
+    carImgIdx: 0,
+  };
+  updateBoxSettingsArticleLink(box);
+  document.getElementById("boxTypeSelect").value = [
+    "standard",
+    "premium",
+    "long",
+  ].includes(box.dataset.type)
+    ? box.dataset.type
+    : "standard";
+  nameInput.value = box.dataset.name === defaultName ? "" : box.dataset.name;
+  nameInput.placeholder = defaultName;
+  document.getElementById("boxSettingsImageList").replaceChildren();
   status.textContent = "Loading article images...";
-  if (!dialog.open) dialog.showModal();
+  showDialog(dialog);
 
   try {
     let images = JSON.parse(box.dataset.images || "[]");
@@ -1783,11 +1983,15 @@ async function openImageSettings(button) {
       const query = articleTitle
         ? wikiArticleUrl(articleTitle)
         : `${box.dataset.num} ${box.dataset.name}`.trim();
-      const result = await fetchWikiImages(query, box.dataset.type);
+      const result = await fetchWikiImages(query, box.dataset.type, {
+        reportStatus: false,
+      });
+      if (!dialog.open || boxSettingsState?.box !== box) return;
       if (result.images.length) {
         images = result.images;
         imageTitles = result.imageTitles;
         articleTitle = result.title || articleTitle;
+        if (articleTitle) box.dataset.articleTitle = articleTitle;
         refreshed = true;
       } else if (images.length) {
         warning = `${result.error || "Could not reload article images."} Showing saved images.`;
@@ -1797,7 +2001,7 @@ async function openImageSettings(button) {
       }
     }
 
-    if (!dialog.open) return;
+    if (!dialog.open || boxSettingsState?.box !== box) return;
     imageTitles = images.map(
       (url, index) => imageTitles[index] || imageTitleFromUrl(url, index),
     );
@@ -1811,7 +2015,7 @@ async function openImageSettings(button) {
       Number.isInteger(savedCarImgIdx) &&
       savedCarImgIdx >= 0 &&
       savedCarImgIdx < images.length;
-    imageSettingsState = {
+    boxSettingsState = {
       box,
       articleTitle,
       images,
@@ -1829,27 +2033,29 @@ async function openImageSettings(button) {
             ? savedCarImgIdx
             : defaultCarImageIndex(imageTitles, images.length),
     };
+    updateBoxSettingsArticleLink(box);
     status.textContent = warning || "Choose an image for each picture role.";
     renderImageSettingsList();
   } catch (err) {
     console.error(err);
-    status.textContent = `Could not load image settings: ${err.message}`;
+    status.textContent = `Could not load box settings: ${err.message}`;
   }
 }
 
-function closeImageSettings() {
-  document.getElementById("imageSettingsDialog").close();
-  imageSettingsState = null;
+function closeBoxSettings() {
+  document.getElementById("boxSettingsDialog").close();
+  boxSettingsState = null;
+  updateDialogScrollLock();
 }
 
 function wikiArticleUrl(title) {
   return `https://tomica.fandom.com/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
 }
 
-async function addBox(article, addButton, requestedSlot = null) {
+function addBox(article, requestedSlot = null) {
   const numInput = document.getElementById("carNum");
   const nameInput = document.getElementById("carName");
-  const type = getSelectedBoxType();
+  const type = inferArticleBoxType(article);
 
   if (!article) {
     statusEl.textContent = "Choose an article from the search results first.";
@@ -1865,59 +2071,116 @@ async function addBox(article, addButton, requestedSlot = null) {
   const rawName = nameInput.value.trim();
   selectedArticle = article;
   const title = article.title;
-  const articleUrl = wikiArticleUrl(title);
-  const idleAddLabel = addButton?.textContent || "Add Box";
-  if (addButton) {
-    addButton.disabled = true;
-    addButton.textContent = "Adding...";
+  const match = title.match(/^(?:Premium\s+)?(No\.\s*\d+)\s+(.*)$/i);
+  const displayNum = match?.at(1) || rawNum || "No. ?";
+  const displayName = match?.at(2) || title || rawName || "Tomica";
+
+  if (requestedSlot && !requestedSlot.isConnected) {
+    statusEl.textContent = "The target shelf slot is no longer available.";
+    return;
   }
-  try {
-    const result = await fetchWikiImages(articleUrl, type);
-    const match = title.match(/^(?:Premium\s+)?(No\.\s*\d+)\s+(.*)$/i);
-    const displayNum = match?.at(1) || rawNum || "No. ?";
-    const displayName = match?.at(2) || title || rawName || "Tomica";
+  if (requestedSlot?.querySelector(".box")) {
+    statusEl.textContent = "The target shelf slot is no longer empty.";
+    return;
+  }
 
-    if (requestedSlot && !requestedSlot.isConnected) {
-      statusEl.textContent = "The target shelf slot is no longer available.";
-      return;
-    }
-    if (requestedSlot?.querySelector(".box")) {
-      statusEl.textContent = "The target shelf slot is no longer empty.";
-      return;
-    }
-
-    let targetSlot = requestedSlot;
-    if (!shelvesEl.querySelector(".shelf")) addShelf();
-    if (!targetSlot) {
-      const shelves = [...shelvesEl.querySelectorAll(".shelf")];
-      let targetShelf = shelves.find((shelf) =>
-        shelf.querySelector(".shelf-slot.empty"),
-      );
-      if (!targetShelf) {
-        targetShelf = shelves[0];
-        appendEmptyRow(targetShelf);
-      }
-      targetSlot = targetShelf.querySelector(".shelf-slot.empty");
-    }
-    targetSlot.appendChild(
-      createBoxElement(displayNum, displayName, type, result.images, 0, {
-        articleTitle: title,
-        imageTitles: result.imageTitles,
-      }),
+  let targetSlot = requestedSlot;
+  if (!targetSlot) {
+    let targetShelf = [...shelvesEl.querySelectorAll(".shelf")].find((shelf) =>
+      shelf.querySelector(".shelf-slot.empty"),
     );
-    updateSlotState(targetSlot);
-    numInput.value = "";
-    nameInput.value = "";
-    articleResultsEl.querySelectorAll(".article-option").forEach((item) => {
-      item.classList.toggle("selected", item.dataset.articleTitle === title);
-    });
-    statusEl.textContent = `Added "${displayName}" to your shelf.`;
-  } finally {
-    if (addButton?.isConnected) {
-      addButton.disabled = false;
-      addButton.textContent = idleAddLabel;
+    if (!targetShelf) {
+      targetShelf = addShelf();
     }
+    targetSlot = targetShelf.querySelector(".shelf-slot.empty");
   }
+  if (!targetSlot) {
+    statusEl.textContent = "Could not find an empty shelf slot.";
+    return;
+  }
+
+  const box = createBoxElement(displayNum, displayName, type, [], 0, {
+    articleTitle: title,
+    imagesLoading: true,
+  });
+  targetSlot.appendChild(box);
+  updateSlotState(targetSlot);
+  numInput.value = "";
+  nameInput.value = "";
+  articleResultsEl.querySelectorAll(".article-option").forEach((item) => {
+    item.classList.toggle("selected", item.dataset.articleTitle === title);
+  });
+  const addStatus = `Added "${displayName}" to your shelf.`;
+  const loadSequence = ++boxImageLoadSequence;
+  statusEl.textContent = addStatus;
+  void loadBoxImages(box, title, type, loadSequence, addStatus);
+}
+
+async function loadBoxImages(box, title, type, loadSequence, addStatus) {
+  const result = await fetchWikiImages(wikiArticleUrl(title), type, {
+    reportStatus: false,
+  });
+  if (!box.isConnected || box.dataset.articleTitle !== title) return;
+
+  if (!result.images.length) {
+    box.dataset.imagesLoading = "false";
+    box.dataset.imageLoadError = result.error || "No Wiki images were returned.";
+    renderBoxImage(box);
+    if (
+      loadSequence === boxImageLoadSequence &&
+      statusEl.textContent === addStatus
+    ) {
+      statusEl.textContent = `${addStatus} Image loading failed: ${box.dataset.imageLoadError}`;
+    }
+    return;
+  }
+
+  const imageTitles = result.imageTitles;
+  box.dataset.images = JSON.stringify(result.images);
+  box.dataset.imageTitles = JSON.stringify(imageTitles);
+  box.dataset.boxImgIdx = "0";
+  box.dataset.carImgIdx = String(
+    defaultCarImageIndex(imageTitles, result.images.length),
+  );
+  box.dataset.imgIdx = shelfImageMode === "car" ? box.dataset.carImgIdx : "0";
+  box.dataset.imagesLoading = "false";
+  delete box.dataset.imageLoadError;
+  renderBoxImage(box);
+  recordLoadedBoxImages(box);
+}
+
+function recordLoadedBoxImages(box) {
+  const currentState = getLayoutState();
+  const matchesLoadedBox = (car) =>
+    car &&
+    car.num === box.dataset.num &&
+    car.articleTitle === box.dataset.articleTitle &&
+    car.defaultName === box.dataset.defaultName;
+  const updateSnapshot = (snapshot) => {
+    snapshot?.shelves.forEach((shelf) => {
+      shelf.forEach((car) => {
+        if (!matchesLoadedBox(car)) return;
+        car.images = [...JSON.parse(box.dataset.images || "[]")];
+        car.imageTitles = [...JSON.parse(box.dataset.imageTitles || "[]")];
+        if (car.boxImgIdx >= car.images.length) car.boxImgIdx = 0;
+        if (car.carImgIdx >= car.images.length) {
+          car.carImgIdx = defaultCarImageIndex(
+            car.imageTitles,
+            car.images.length,
+            car.boxImgIdx,
+          );
+        }
+        car.imgIdx = car.imageMode === "car" ? car.carImgIdx : car.boxImgIdx;
+      });
+    });
+  };
+
+  updateSnapshot(undoLayout);
+  updateSnapshot(redoLayout);
+  lastObservedState = cloneLayout(currentState);
+  clearTimeout(layoutSaveTimeout);
+  layoutSaveTimeout = undefined;
+  persistLayout(currentState);
 }
 
 ["carNum", "carName"].forEach((id) => {
@@ -1936,6 +2199,7 @@ function addShelf(afterShelf = null) {
   } else {
     shelvesEl.appendChild(newShelf);
   }
+  return newShelf;
 }
 function getLayoutData() {
   return [...shelvesEl.querySelectorAll(".shelf")].map((shelf) =>
@@ -2032,6 +2296,21 @@ function describeLayoutChange(previousState, currentState) {
   const currentPlacement = current.map((shelf) =>
     shelf.map((car) => (car ? [car.num, car.name, car.type] : null)),
   );
+  for (let shelfIndex = 0; shelfIndex < current.length; shelfIndex++) {
+    for (let carIndex = 0; carIndex < current[shelfIndex].length; carIndex++) {
+      const previousCar = previous[shelfIndex]?.[carIndex];
+      const currentCar = current[shelfIndex][carIndex];
+      if (!previousCar || !currentCar || previousCar.num !== currentCar.num) {
+        continue;
+      }
+      if (previousCar.type !== currentCar.type) {
+        return `Changed box type for ${carLabel(currentCar)}`;
+      }
+      if (previousCar.name !== currentCar.name) {
+        return `Changed displayed name for ${carLabel(currentCar)}`;
+      }
+    }
+  }
   if (JSON.stringify(previousPlacement) !== JSON.stringify(currentPlacement)) {
     return "Moved car";
   }
@@ -2163,6 +2442,12 @@ function parseImportedLayout(value) {
         defaultCarImageIndex(imageTitles, images.length, boxImgIdx);
       const imageMode = box.imageMode ?? "box";
       const articleTitle = box.articleTitle ?? "";
+      const defaultName = box.defaultName ?? box.name;
+      if (typeof defaultName !== "string") {
+        throw new Error(
+          `Car ${boxIndex + 1} on shelf ${shelfIndex + 1} has an invalid default name.`,
+        );
+      }
       if (
         !Number.isInteger(imgIdx) ||
         imgIdx < 0 ||
@@ -2195,6 +2480,7 @@ function parseImportedLayout(value) {
       return {
         num: box.num,
         name: box.name,
+        defaultName,
         type: box.type,
         images: [...images],
         imageTitles: [...imageTitles],
@@ -2212,11 +2498,12 @@ function parseImportedLayout(value) {
 
 function openImportDialog() {
   document.getElementById("importStatus").textContent = "";
-  document.getElementById("importDialog").showModal();
+  showDialog(document.getElementById("importDialog"));
 }
 
 function closeImportDialog() {
   document.getElementById("importDialog").close();
+  updateDialogScrollLock();
 }
 
 function applyImportedLayoutJson(jsonText) {
@@ -2296,11 +2583,12 @@ function exportLayout() {
     2,
   );
   document.getElementById("exportStatus").textContent = "";
-  document.getElementById("exportDialog").showModal();
+  showDialog(document.getElementById("exportDialog"));
 }
 
 function closeExportDialog() {
   document.getElementById("exportDialog").close();
+  updateDialogScrollLock();
 }
 
 async function copyExportJson() {
@@ -2372,6 +2660,9 @@ layoutObserver.observe(shelvesEl, {
   subtree: true,
   attributes: true,
   attributeFilter: [
+    "data-name",
+    "data-default-name",
+    "data-type",
     "data-images",
     "data-image-titles",
     "data-img-idx",

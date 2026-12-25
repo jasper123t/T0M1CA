@@ -151,21 +151,44 @@
       </div>
     </dialog>
 
-    <dialog id="imageSettingsDialog" aria-labelledby="imageSettingsTitle">
-      <div class="image-settings-content">
-        <h2 id="imageSettingsTitle">Image settings</h2>
-        <p>Choose an image for the box art and the car picture.</p>
-        <div id="imageSettingsList" class="image-settings-list"></div>
-        <div class="image-settings-actions">
+    <dialog id="boxSettingsDialog" aria-labelledby="boxSettingsTitle">
+      <div class="box-settings-content">
+        <h2 id="boxSettingsTitle">
+          Box settings:
+          <a
+            id="boxSettingsArticleLink"
+            class="box-settings-article-link"
+            target="_blank"
+            rel="noopener noreferrer"
+          ><span class="article-title-text"></span></a>
+        </h2>
+        <div class="box-settings-options">
+          <label for="boxTypeSelect">Box type</label>
+          <select id="boxTypeSelect">
+            <option value="standard">Standard</option>
+            <option value="premium">Premium</option>
+            <option value="long">Long</option>
+          </select>
+          <label for="boxCustomName">Displayed car name</label>
+          <div class="box-name-controls">
+            <input id="boxCustomName" type="text" autocomplete="off" />
+            <button id="saveBoxNameButton" type="button">Save name</button>
+            <button id="resetBoxNameButton" type="button" class="secondary">
+              Reset name
+            </button>
+          </div>
+        </div>
+        <div id="boxSettingsImageList" class="image-settings-list"></div>
+        <div class="box-settings-actions">
           <span
-            id="imageSettingsStatus"
+            id="boxSettingsStatus"
             class="status"
             aria-live="polite"
           ></span>
           <button
             type="button"
             class="secondary"
-            onclick="closeImageSettings()"
+            onclick="closeBoxSettings()"
           >
             Close
           </button>

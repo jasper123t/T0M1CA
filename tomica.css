@@ -7,6 +7,10 @@ body {
   margin: 20px;
   color: #222;
 }
+body.dialog-open {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 .controls {
   display: flex;
   flex-wrap: wrap;
@@ -132,7 +136,6 @@ button.secondary {
   overflow-x: auto;
   gap: 12px;
   padding: 4px 2px 12px;
-  scroll-snap-type: x mandatory;
   scrollbar-width: thin;
 }
 .article-option {
@@ -150,7 +153,6 @@ button.secondary {
   border-radius: 6px;
   background: #fff;
   cursor: grab;
-  scroll-snap-align: start;
 }
 .article-option.selected {
   border: 2px solid #e60012;
@@ -171,8 +173,11 @@ button.secondary {
   text-decoration: none;
   white-space: nowrap;
 }
-.article-option .article-title:hover {
+.article-option .article-title:hover .article-title-text,
+.article-option .article-title:focus-visible .article-title-text {
   text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
 }
 .article-thumbnail-container {
   position: relative;
@@ -202,7 +207,9 @@ button.secondary {
   width: max-content;
   white-space: nowrap;
 }
-.article-title.scrolling .article-title-text {
+.article-title.scrolling .article-title-text,
+.box-settings-article-link.scrolling .article-title-text,
+.box-name.scrolling .article-title-text {
   animation: article-title-marquee 8s ease-in-out infinite alternate;
 }
 @keyframes article-title-marquee {
@@ -220,7 +227,9 @@ button.secondary {
   text-align: center;
 }
 @media (prefers-reduced-motion: reduce) {
-  .article-title.scrolling .article-title-text {
+  .article-title.scrolling .article-title-text,
+  .box-settings-article-link.scrolling .article-title-text,
+  .box-name.scrolling .article-title-text {
     animation: none;
   }
 }
@@ -283,10 +292,6 @@ button.secondary {
   .article-option {
     flex-basis: 175px;
   }
-}
-#addBoxBtn:disabled {
-  background: #aaa;
-  cursor: not-allowed;
 }
 #lastActionButton:disabled,
 #undoButton:disabled {
@@ -367,28 +372,72 @@ dialog::backdrop {
   flex: 1;
   margin-left: 0;
 }
-#imageSettingsDialog {
+#boxSettingsDialog {
   width: min(1100px, calc(100vw - 48px));
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
 }
-.image-settings-content {
+.box-settings-content {
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 20px;
+  max-height: calc(100dvh - 32px);
+  box-sizing: border-box;
 }
-.image-settings-content h2 {
+.box-settings-content h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
   margin: 0;
   font-size: 20px;
 }
-.image-settings-content p {
-  margin: 0;
-  color: #555;
+.box-settings-article-link {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #005bac;
+  font-size: inherit;
+  font-weight: 400;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.box-settings-article-link:hover .article-title-text,
+.box-settings-article-link:focus-visible .article-title-text {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.box-settings-options {
+  display: grid;
+  grid-template-columns: max-content minmax(180px, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+}
+.box-settings-options select {
+  justify-self: start;
+  min-width: 150px;
+}
+.box-name-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.box-name-controls input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.box-name-controls button {
+  flex: 0 0 auto;
 }
 .image-settings-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: 12px;
-  max-height: 60vh;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 .image-setting-option {
@@ -396,9 +445,11 @@ dialog::backdrop {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  min-height: 270px;
   padding: 10px;
   border: 1px solid #ccc;
   border-radius: 6px;
+  box-sizing: border-box;
 }
 .image-setting-thumbnail {
   width: 100%;
@@ -415,6 +466,7 @@ dialog::backdrop {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 6px;
+  margin-top: auto;
 }
 .image-setting-actions button {
   padding: 6px;
@@ -424,16 +476,36 @@ dialog::backdrop {
   background: #181818;
   color: #d4af37;
 }
-.image-settings-actions {
+.box-settings-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+  flex: 0 0 auto;
+  padding-top: 10px;
+  border-top: 1px solid #ddd;
+  background: #fff;
 }
-.image-settings-actions .status {
+.box-settings-actions .status {
   flex: 1;
   margin-left: 0;
+}
+
+@media (max-width: 640px) {
+  .box-settings-options {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .box-name-controls {
+    flex-wrap: wrap;
+  }
+  .box-name-controls input {
+    flex-basis: 100%;
+  }
+  .image-settings-list {
+    grid-template-columns: 1fr;
+  }
 }
 
 .shelf-container {
@@ -603,11 +675,38 @@ dialog::backdrop {
   text-align: center;
   padding: 2px;
 }
+.no-img.loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.no-img.loading::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border: 1px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: box-image-loading 0.8s linear infinite;
+}
+@keyframes box-image-loading {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .no-img.loading::before {
+    animation: none;
+    border-top-color: currentColor;
+  }
+}
 .box-name {
+  width: 100%;
+  min-width: 0;
   font-weight: 600;
   font-size: 10px;
   line-height: 1.15;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
